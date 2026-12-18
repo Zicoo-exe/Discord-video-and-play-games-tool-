@@ -1,330 +1,227 @@
-delete window.$;
-let wpRequire = webpackChunkdiscord_app.push([[Symbol()], {}, r => r]);
-webpackChunkdiscord_app.pop();
+(async () => {
+  try { delete window.$; } catch {}
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-function findModule(filter) {
-  return Object.values(wpRequire.c).find(x => {
-    try { return filter(x?.exports) } catch { return false }
-  })?.exports
-}
+  // ---------- module discovery (by shape and behavior, not by minified key) ----------
+  const wpRequire = webpackChunkdiscord_app.push([[Symbol()], {}, r => r]);
+  webpackChunkdiscord_app.pop();
+  if (!wpRequire?.c) { console.error("wpRequire.c missing: webpack layout changed."); return; }
 
-Object.values(wpRequire.c).forEach(x => {
-  try {
-    const m = x?.exports
-    if (!m) return
-    for (const key of Object.keys(m)) {
-      const val = m[key]
-      if (!val || typeof val !== "object") continue
-      const proto = Object.getPrototypeOf(val)
-      const allKeys = [...Object.getOwnPropertyNames(val), ...(proto ? Object.getOwnPropertyNames(proto) : [])]
-      for (const fn of allKeys) {
-        try {
-          if (typeof val[fn] !== "function") continue
-          const src = val[fn].toString()
-          if (src.includes("Performance snapshot not available") || src.includes("logHeartbeat") || src.includes("scheduleHeartbeatTracking")) {
-            const orig = val[fn].bind(val)
-            val[fn] = function(...args) {
-              try { return orig(...args) } catch(e) { console.log("Suppressed:", e?.message); return Promise.resolve() }
-            }
-          }
-        } catch {}
-      }
-    }
-  } catch {}
-})
-
-Object.values(wpRequire.c).forEach(x => {
-  try {
-    const m = x?.exports
-    if (!m) return
-    for (const key of Object.keys(m)) {
-      if (typeof m[key] !== "function") continue
-      const src = m[key].toString()
-      if (src.includes("Performance snapshot not available") || src.includes("getPerformanceSnapshot") || src.includes("logHeartbeat") || src.includes("processSessionChanges")) {
-        const orig = m[key]
-        m[key] = function(...args) {
-          try { return orig.apply(this, args) } catch(e) { return Promise.resolve() }
-        }
-      }
-    }
-  } catch {}
-})
-
-let ApplicationStreamingStore = findModule(e => e?.A?.getStreamerActiveStreamMetadata)?.A
-  ?? findModule(e => e?.default?.getStreamerActiveStreamMetadata)?.default
-
-let RunningGameStore = findModule(e => e?.Ay?.getRunningGames)?.Ay
-  ?? findModule(e => e?.default?.getRunningGames)?.default
-  ?? findModule(e => e?.Z?.getRunningGames)?.Z
-
-let QuestsStore = findModule(e => e?.A?.getQuest)?.A
-  ?? findModule(e => e?.default?.getQuest)?.default
-  ?? findModule(e => e?.Z?.getQuest)?.Z
-
-let ChannelStore = findModule(e => e?.A?.getAllThreadsForParent)?.A
-  ?? findModule(e => e?.default?.getAllThreadsForParent)?.default
-
-let GuildChannelStore = findModule(e => e?.Ay?.getSFWDefaultChannel)?.Ay
-  ?? findModule(e => e?.default?.getSFWDefaultChannel)?.default
-
-let FluxDispatcher = findModule(e => e?.h?.flushWaitQueue)?.h
-  ?? findModule(e => e?.default?.flushWaitQueue)?.default
-  ?? findModule(e => e?.Z?.flushWaitQueue)?.Z
-
-let api = findModule(e => e?.Bo?.get)?.Bo
-  ?? findModule(e => e?.default?.get && e?.default?.post)?.default
-  ?? findModule(e => e?.Z?.get && e?.Z?.post)?.Z
-
-// fallback deep scan for any missing stores
-if (!RunningGameStore) {
-  RunningGameStore = Object.values(wpRequire.c).map(x => x?.exports).flatMap(e => {
-    if (!e) return []
-    return [e, ...Object.values(e).filter(v => v && typeof v === "object")]
-  }).find(e => typeof e?.getRunningGames === "function")
-}
-
-if (!FluxDispatcher) {
-  FluxDispatcher = Object.values(wpRequire.c).map(x => x?.exports).flatMap(e => {
-    if (!e) return []
-    return [e, ...Object.values(e).filter(v => v && typeof v === "object")]
-  }).find(e => typeof e?.dispatch === "function" && typeof e?.subscribe === "function")
-}
-
-if (!api) {
-  api = Object.values(wpRequire.c).map(x => x?.exports).flatMap(e => {
-    if (!e) return []
-    return [e, ...Object.values(e).filter(v => v && typeof v === "object")]
-  }).find(e => typeof e?.get === "function" && typeof e?.post === "function")
-}
-
-console.log("isApp:", typeof DiscordNative !== "undefined")
-console.log("RunningGameStore:", !!RunningGameStore)
-console.log("FluxDispatcher:", !!FluxDispatcher)
-console.log("QuestsStore:", !!QuestsStore)
-console.log("api:", !!api)
-
-if (!QuestsStore || !FluxDispatcher || !api) {
-  console.error("Critical module missing — cannot proceed.")
-} else {
-
-const supportedTasks = ["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY"]
-
-let quests = [...QuestsStore.quests.values()].filter(x =>
-  x.userStatus?.enrolledAt &&
-  !x.userStatus?.completedAt &&
-  new Date(x.config.expiresAt).getTime() > Date.now() &&
-  supportedTasks.find(y => Object.keys((x.config.taskConfig ?? x.config.taskConfigV2).tasks).includes(y))
-)
-
-console.log(`Found ${quests.length} active quest(s):`)
-quests.forEach(q => {
-  const tc = q.config.taskConfig ?? q.config.taskConfigV2
-  console.log(` → ${q.config.messages.questName}: ${Object.keys(tc.tasks).join(", ")}`)
-})
-
-let isApp = typeof DiscordNative !== "undefined"
-
-if (quests.length === 0) {
-  console.log("No uncompleted quests found.")
-} else {
-
-  let doJob = function () {
-    const quest = quests.pop()
-    if (!quest) { console.log("All quests processed."); return }
-
-    const pid = Math.floor(Math.random() * 30000) + 1000
-    const questName = quest.config.messages.questName
-    const taskConfig = quest.config.taskConfig ?? quest.config.taskConfigV2
-    const taskName = supportedTasks.find(x => taskConfig.tasks[x] != null)
-    const taskData = taskConfig.tasks[taskName]
-    const applicationId = quest.config.application?.id ?? taskData.applications?.[0]?.id
-    const secondsNeeded = taskData.target
-    let secondsDone = quest.userStatus?.progress?.[taskName]?.value ?? 0
-
-    console.log(`Processing: ${questName} | task: ${taskName} | ${secondsDone}/${secondsNeeded}s done`)
-
-    // ── WATCH VIDEO ──────────────────────────────────────────────
-    if (taskName === "WATCH_VIDEO" || taskName === "WATCH_VIDEO_ON_MOBILE") {
-      let fn = async () => {
-        const bodyShapes = [
-          { timestamp: Math.floor(secondsNeeded) },
-          { progress: Math.floor(secondsNeeded) },
-          { timestamp: Math.floor(secondsNeeded), progress: Math.floor(secondsNeeded) },
-          { video_progress: Math.floor(secondsNeeded) },
-          { watched_seconds: Math.floor(secondsNeeded) },
-          { seconds_watched: Math.floor(secondsNeeded) },
-        ]
-
-        let success = false
-        for (const body of bodyShapes) {
-          try {
-            const res = await api.post({ url: `/quests/${quest.id}/video-progress`, body })
-            if (res.ok || res.status === 200 || res.status === 204) {
-              console.log(`✓ Video quest done! Shape: ${JSON.stringify(body)}`)
-              success = true
-              break
-            } else {
-              console.log(`✗ ${JSON.stringify(body)} → ${res.status}:`, res.body)
-            }
-          } catch(e) {
-            console.log(`✗ ${JSON.stringify(body)} threw:`, e?.message)
-          }
-        }
-
-        if (!success) {
-          console.warn("All video-progress shapes failed. Open Network tab, watch 1s of quest video, copy the real request body, add it to bodyShapes[].")
-        }
-        doJob()
-      }
-      console.log(`Starting video quest: ${questName}`)
-      fn()
-
-    // ── PLAY ON DESKTOP ──────────────────────────────────────────
-    } else if (taskName === "PLAY_ON_DESKTOP") {
-      if (!isApp) {
-        console.log(`PLAY_ON_DESKTOP requires Discord desktop app — skipping ${questName}`)
-        doJob()
-        return
-      }
-
-      api.get({ url: `/applications/public?application_ids=${applicationId}` }).then(res => {
-        const appData = res.body[0]
-        const exeName = appData.executables?.find(x => x.os === "win32")?.name?.replace(">", "")
-          ?? appData.name.replace(/[\/\\:*?"<>|]/g, "") + ".exe"
-
-        const fakeGame = {
-          cmdLine: `C:\\Program Files\\${appData.name}\\${exeName}`,
-          exeName,
-          exePath: `c:/program files/${appData.name.toLowerCase()}/${exeName}`,
-          hidden: false,
-          isLauncher: false,
-          id: applicationId,
-          name: appData.name,
-          pid,
-          pidPath: [pid],
-          processName: appData.name,
-          start: Date.now(),
-        }
-
-        const realGames = RunningGameStore.getRunningGames()
-        const fakeGames = [fakeGame]
-        const realGetRunningGames = RunningGameStore.getRunningGames
-        const realGetGameForPID = RunningGameStore.getGameForPID
-
-        RunningGameStore.getRunningGames = () => fakeGames
-        RunningGameStore.getGameForPID = (p) => fakeGames.find(x => x.pid === p)
-
-        FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: realGames, added: [fakeGame], games: fakeGames })
-        setTimeout(() => {
-          FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [], added: [fakeGame], games: fakeGames })
-        }, 500)
-
-        let fn = data => {
-          let progress
-          if (quest.config.configVersion === 1) {
-            progress = data.userStatus.streamProgressSeconds ?? 0
-          } else {
-            progress = Math.floor(
-              data.userStatus.progress?.PLAY_ON_DESKTOP?.value
-              ?? data.userStatus.streamProgressSeconds
-              ?? 0
-            )
-          }
-          console.log(`[${questName}] progress: ${progress}/${secondsNeeded}`)
-
-          if (progress >= secondsNeeded) {
-            console.log(`✓ ${questName} completed!`)
-            RunningGameStore.getRunningGames = realGetRunningGames
-            RunningGameStore.getGameForPID = realGetGameForPID
-            FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: [] })
-            FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn)
-            doJob()
-          }
-        }
-        FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn)
-        console.log(`Spoofed ${appData.name}. ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min remaining.`)
-      }).catch(e => {
-        console.error("Failed to fetch app data:", e)
-        doJob()
-      })
-
-    // ── STREAM ON DESKTOP ────────────────────────────────────────
-    } else if (taskName === "STREAM_ON_DESKTOP") {
-      if (!isApp) {
-        console.log(`STREAM_ON_DESKTOP requires Discord desktop app — skipping ${questName}`)
-        doJob()
-        return
-      }
-
-      let realFunc = ApplicationStreamingStore.getStreamerActiveStreamMetadata
-      ApplicationStreamingStore.getStreamerActiveStreamMetadata = () => ({
-        id: applicationId,
-        pid,
-        sourceName: null
-      })
-
-      let fn = data => {
-        let progress
-        if (quest.config.configVersion === 1) {
-          progress = data.userStatus.streamProgressSeconds ?? 0
-        } else {
-          progress = Math.floor(
-            data.userStatus.progress?.STREAM_ON_DESKTOP?.value
-            ?? data.userStatus.streamProgressSeconds
-            ?? 0
-          )
-        }
-        console.log(`[${questName}] progress: ${progress}/${secondsNeeded}`)
-
-        if (progress >= secondsNeeded) {
-          console.log(`✓ ${questName} completed!`)
-          ApplicationStreamingStore.getStreamerActiveStreamMetadata = realFunc
-          FluxDispatcher.unsubscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn)
-          doJob()
-        }
-      }
-      FluxDispatcher.subscribe("QUESTS_SEND_HEARTBEAT_SUCCESS", fn)
-      console.log(`Spoofed stream for ${questName}. ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min remaining. Need 1+ person in vc.`)
-
-    // ── PLAY ACTIVITY ────────────────────────────────────────────
-    } else if (taskName === "PLAY_ACTIVITY") {
-      const channelId = ChannelStore.getSortedPrivateChannels()[0]?.id
-        ?? Object.values(GuildChannelStore.getAllGuilds()).find(x => x != null && x.VOCAL?.length > 0)?.VOCAL[0]?.channel?.id
-
-      if (!channelId) {
-        console.error("No channel found for PLAY_ACTIVITY — join a vc first")
-        doJob()
-        return
-      }
-
-      const streamKey = `call:${channelId}:1`
-
-      let fn = async () => {
-        console.log(`Starting PLAY_ACTIVITY for ${questName}`)
-        while (true) {
-          try {
-            const res = await api.post({
-              url: `/quests/${quest.id}/heartbeat`,
-              body: { stream_key: streamKey, terminal: false }
-            })
-            const progress = res.body?.progress?.PLAY_ACTIVITY?.value ?? 0
-            console.log(`[${questName}] progress: ${progress}/${secondsNeeded}`)
-            if (progress >= secondsNeeded) {
-              await api.post({ url: `/quests/${quest.id}/heartbeat`, body: { stream_key: streamKey, terminal: true } })
-              console.log(`✓ ${questName} completed!`)
-              break
-            }
-          } catch(e) {
-            console.error("Heartbeat error:", e?.message)
-          }
-          await new Promise(r => setTimeout(r, 2000))
-        }
-        doJob()
-      }
-      fn()
+  const candidates = [];
+  for (const mod of Object.values(wpRequire.c)) {
+    let ex;
+    try { ex = mod?.exports; } catch { continue; }
+    if (!ex || ex === window) continue;
+    candidates.push(ex);
+    if (typeof ex !== "object" && typeof ex !== "function") continue;
+    let keys;
+    try { keys = Object.keys(ex); } catch { continue; }
+    for (const k of keys) {
+      try {
+        const v = ex[k];
+        if (v && v !== window && (typeof v === "object" || typeof v === "function")) candidates.push(v);
+      } catch {}
     }
   }
 
-  doJob()
-}
-}
+  // Rejects proxies (like the i18n messages object) that answer every key with a function.
+  const isCatchAllProxy = o => {
+    try { return typeof o["__probe_" + Math.random().toString(36).slice(2)] === "function"; }
+    catch { return true; }
+  };
+  const has = (o, ...names) => names.every(n => typeof o[n] === "function");
+  const find = (label, ...preds) => {
+    for (const pred of preds) {
+      for (const c of candidates) {
+        try { if (pred(c) && !isCatchAllProxy(c)) return c; } catch {}
+      }
+    }
+    console.error(`Module not found: ${label}`);
+    return null;
+  };
+
+  const QuestsStore = find("QuestsStore", c => has(c, "getQuest") && c.quests instanceof Map);
+  const FluxDispatcher = find("FluxDispatcher", c => has(c, "dispatch", "subscribe", "unsubscribe", "flushWaitQueue"));
+  const RunningGameStore = find("RunningGameStore", c => has(c, "getRunningGames", "getGameForPID"));
+  const StreamingStore = find("ApplicationStreamingStore", c => has(c, "getStreamerActiveStreamMetadata"));
+  const ChannelStore = find("ChannelStore", c => has(c, "getSortedPrivateChannels", "getAllThreadsForParent"));
+  const GuildChannelStore = find("GuildChannelStore", c => has(c, "getAllGuilds", "getSFWDefaultChannel"));
+
+  // HTTP client: several modules share get/post/put/patch/del, so pick by behavior.
+  // Fewer-argument get() first (the options-object client), then probe GET /users/@me.
+  const apiCandidates = [...new Set(candidates.filter(c => {
+    try { return has(c, "get", "post", "put", "patch", "del") && !isCatchAllProxy(c); } catch { return false; }
+  }))].sort((a, b) => a.get.length - b.get.length);
+
+  let api = null;
+  for (const c of apiCandidates) {
+    try {
+      const res = await c.get({ url: "/users/@me" });
+      if (res?.status === 200 && res.body?.id) { api = c; break; }
+    } catch {}
+  }
+  if (api) console.log("api picked, get source:", String(api.get).slice(0, 160), "| candidates tried:", apiCandidates.length);
+  else console.error("No HTTP client answered GET /users/@me. Candidates:", apiCandidates.map(c => String(c.get).slice(0, 100)));
+
+  const isApp = typeof DiscordNative !== "undefined";
+  console.log({ isApp, QuestsStore: !!QuestsStore, FluxDispatcher: !!FluxDispatcher, api: !!api,
+                RunningGameStore: !!RunningGameStore, StreamingStore: !!StreamingStore,
+                ChannelStore: !!ChannelStore, GuildChannelStore: !!GuildChannelStore });
+
+  if (!QuestsStore || !FluxDispatcher || !api) { console.error("Critical module missing, cannot proceed."); return; }
+
+  // ---------- helpers ----------
+  const SUPPORTED = ["WATCH_VIDEO", "WATCH_VIDEO_ON_MOBILE", "PLAY_ON_DESKTOP", "STREAM_ON_DESKTOP", "PLAY_ACTIVITY"];
+  const getTC = q => q.config.taskConfig ?? q.config.taskConfigV2;
+  const HEARTBEAT_EVT = "QUESTS_SEND_HEARTBEAT_SUCCESS";
+
+  const patch = (obj, name, fn) => {
+    const own = Object.prototype.hasOwnProperty.call(obj, name);
+    const desc = own ? Object.getOwnPropertyDescriptor(obj, name) : null;
+    Object.defineProperty(obj, name, { value: fn, writable: true, configurable: true, enumerable: own ? desc.enumerable : false });
+    return () => { if (own) Object.defineProperty(obj, name, desc); else delete obj[name]; };
+  };
+
+  const readProgress = (quest, taskName, data) => {
+    const us = data?.userStatus;
+    if (!us) return null;
+    if (quest.config.configVersion === 1) return us.streamProgressSeconds ?? 0;
+    return Math.floor(us.progress?.[taskName]?.value ?? us.streamProgressSeconds ?? 0);
+  };
+
+  const waitForProgress = (quest, taskName, needed, timeoutMs) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { FluxDispatcher.unsubscribe(HEARTBEAT_EVT, onBeat); reject(new Error("timed out waiting for heartbeat progress")); }, timeoutMs);
+    function onBeat(data) {
+      const qid = data?.questId ?? data?.quest_id;
+      if (qid && qid !== quest.id) return;
+      const p = readProgress(quest, taskName, data);
+      if (p == null) return;
+      console.log(`[${quest.config.messages.questName}] progress: ${p}/${needed}`);
+      if (p >= needed) { clearTimeout(timer); FluxDispatcher.unsubscribe(HEARTBEAT_EVT, onBeat); resolve(); }
+    }
+    FluxDispatcher.subscribe(HEARTBEAT_EVT, onBeat);
+  });
+
+  // ---------- task handlers ----------
+  async function doVideo(quest, secondsNeeded, secondsDone) {
+    const maxFuture = 10, speed = 7, tickMs = 1000;
+    const enrolledAt = new Date(quest.userStatus.enrolledAt).getTime();
+    const url = `/quests/${quest.id}/video-progress`;
+    let completed = false;
+    while (secondsDone < secondsNeeded) {
+      const maxAllowed = Math.floor((Date.now() - enrolledAt) / 1000) + maxFuture;
+      if (maxAllowed - secondsDone >= speed) {
+        const next = Math.min(secondsNeeded, secondsDone + speed);
+        const res = await api.post({ url, body: { timestamp: Math.min(secondsNeeded, next + Math.random()) } });
+        completed = res.body?.completed_at != null;
+        secondsDone = next;
+        console.log(`[video] ${secondsDone}/${secondsNeeded}`);
+      }
+      await sleep(tickMs);
+    }
+    if (!completed) await api.post({ url, body: { timestamp: secondsNeeded } });
+  }
+
+  async function doPlayDesktop(quest, applicationId, secondsNeeded, secondsDone, pid) {
+    if (!isApp) throw new Error("PLAY_ON_DESKTOP needs the Discord desktop app");
+    if (!RunningGameStore) throw new Error("RunningGameStore not found");
+
+    let appData = null;
+    try {
+      const res = await api.get({ url: `/applications/public?application_ids=${applicationId}` });
+      appData = Array.isArray(res?.body) ? res.body[0] : null;
+    } catch (e) {
+      console.warn("Application lookup failed:", String(e?.message ?? e).slice(0, 200));
+    }
+    if (!appData) {
+      const name = quest.config.application?.name ?? quest.config.messages.questName;
+      appData = { name, executables: [] };
+      console.warn(`No application data from API, falling back to "${name}".`);
+    }
+
+    const exeName = appData.executables?.find(x => x.os === "win32")?.name?.replace(">", "")
+      ?? appData.name.replace(/[\/\\:*?"<>|]/g, "") + ".exe";
+    const fakeGame = {
+      cmdLine: `C:\\Program Files\\${appData.name}\\${exeName}`,
+      exeName,
+      exePath: `c:/program files/${appData.name.toLowerCase()}/${exeName}`,
+      hidden: false, isLauncher: false, id: applicationId, name: appData.name,
+      pid, pidPath: [pid], processName: appData.name, start: Date.now(),
+    };
+    const realGames = RunningGameStore.getRunningGames();
+    const fakeGames = [fakeGame];
+    const restores = [
+      patch(RunningGameStore, "getRunningGames", () => fakeGames),
+      patch(RunningGameStore, "getGameForPID", p => fakeGames.find(x => x.pid === p)),
+    ];
+    try {
+      FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: realGames, added: [fakeGame], games: fakeGames });
+      await sleep(500);
+      FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [], added: [fakeGame], games: fakeGames });
+      console.log(`Spoofed ${appData.name}. ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min remaining.`);
+      await waitForProgress(quest, "PLAY_ON_DESKTOP", secondsNeeded, (secondsNeeded - secondsDone) * 1000 + 5 * 60 * 1000);
+    } finally {
+      restores.forEach(r => r());
+      FluxDispatcher.dispatch({ type: "RUNNING_GAMES_CHANGE", removed: [fakeGame], added: [], games: RunningGameStore.getRunningGames() });
+    }
+  }
+
+  async function doStream(quest, applicationId, secondsNeeded, secondsDone, pid) {
+    if (!isApp) throw new Error("STREAM_ON_DESKTOP needs the Discord desktop app");
+    if (!StreamingStore) throw new Error("ApplicationStreamingStore not found");
+    const restore = patch(StreamingStore, "getStreamerActiveStreamMetadata", () => ({ id: applicationId, pid, sourceName: null }));
+    try {
+      console.log(`Spoofed stream. ~${Math.ceil((secondsNeeded - secondsDone) / 60)} min remaining. Need 1+ other person in the voice channel.`);
+      await waitForProgress(quest, "STREAM_ON_DESKTOP", secondsNeeded, (secondsNeeded - secondsDone) * 1000 + 5 * 60 * 1000);
+    } finally { restore(); }
+  }
+
+  async function doActivity(quest, secondsNeeded) {
+    if (!ChannelStore || !GuildChannelStore) throw new Error("ChannelStore/GuildChannelStore not found");
+    const channelId = ChannelStore.getSortedPrivateChannels()[0]?.id
+      ?? Object.values(GuildChannelStore.getAllGuilds()).find(x => x?.VOCAL?.length > 0)?.VOCAL[0]?.channel?.id;
+    if (!channelId) throw new Error("no channel found; join a voice channel first");
+    const stream_key = `call:${channelId}:1`;
+    const url = `/quests/${quest.id}/heartbeat`;
+    while (true) {
+      const res = await api.post({ url, body: { stream_key, terminal: false } });
+      const p = res.body?.progress?.PLAY_ACTIVITY?.value ?? 0;
+      console.log(`[activity] ${p}/${secondsNeeded}`);
+      if (p >= secondsNeeded) {
+        await api.post({ url, body: { stream_key, terminal: true } });
+        return;
+      }
+      await sleep(20000);
+    }
+  }
+
+  // ---------- main ----------
+  const quests = [...QuestsStore.quests.values()].filter(q =>
+    q.userStatus?.enrolledAt && !q.userStatus?.completedAt &&
+    new Date(q.config.expiresAt).getTime() > Date.now() &&
+    SUPPORTED.some(t => getTC(q)?.tasks?.[t])
+  );
+  console.log(`Found ${quests.length} active quest(s).`);
+
+  for (const quest of quests) {
+    const name = quest.config.messages.questName;
+    const tc = getTC(quest);
+    const taskName = SUPPORTED.find(t => tc.tasks[t] != null);
+    const taskData = tc.tasks[taskName];
+    const applicationId = quest.config.application?.id ?? taskData.applications?.[0]?.id;
+    const secondsNeeded = taskData.target;
+    const secondsDone = quest.userStatus?.progress?.[taskName]?.value ?? 0;
+    const pid = Math.floor(Math.random() * 30000) + 1000;
+    console.log(`Processing: ${name} | ${taskName} | ${secondsDone}/${secondsNeeded}s`);
+    try {
+      if (taskName === "WATCH_VIDEO" || taskName === "WATCH_VIDEO_ON_MOBILE") await doVideo(quest, secondsNeeded, secondsDone);
+      else if (taskName === "PLAY_ON_DESKTOP") await doPlayDesktop(quest, applicationId, secondsNeeded, secondsDone, pid);
+      else if (taskName === "STREAM_ON_DESKTOP") await doStream(quest, applicationId, secondsNeeded, secondsDone, pid);
+      else if (taskName === "PLAY_ACTIVITY") await doActivity(quest, secondsNeeded);
+      console.log(`✓ ${name} done`);
+    } catch (e) {
+      console.error(`✗ ${name} failed:`, String(e?.message ?? e).slice(0, 300));
+    }
+  }
+  console.log("All quests processed.");
+})();
