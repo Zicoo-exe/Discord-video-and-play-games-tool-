@@ -1,19 +1,6 @@
-// ZICOO DEV | CHAT GPT ZICOO | Discord Quests helper
 (async () => {
   try { delete window.$; } catch {}
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-
-  // ---------- watermarks ----------
-  const banner = (tag, text, color) => console.log(
-    `%c ${tag} %c ${text} `,
-    `background:${color};color:#fff;font-weight:bold;padding:3px 8px;border-radius:4px 0 0 4px;`,
-    "background:#23272A;color:#fff;padding:3px 8px;border-radius:0 4px 4px 0;"
-  );
-  const showWatermarks = text => {
-    banner("ZICOO DEV", text, "#5865F2");
-    banner("CHAT GPT ZICOO", text, "#57F287");
-  };
-  showWatermarks("Quest helper started");
 
   // ---------- module discovery (by shape and behavior, not by minified key) ----------
   const wpRequire = webpackChunkdiscord_app.push([[Symbol()], {}, r => r]);
@@ -61,6 +48,7 @@
   const GuildChannelStore = find("GuildChannelStore", c => has(c, "getAllGuilds", "getSFWDefaultChannel"));
 
   // HTTP client: several modules share get/post/put/patch/del, so pick by behavior.
+  // Fewer-argument get() first (the options-object client), then probe GET /users/@me.
   const apiCandidates = [...new Set(candidates.filter(c => {
     try { return has(c, "get", "post", "put", "patch", "del") && !isCatchAllProxy(c); } catch { return false; }
   }))].sort((a, b) => a.get.length - b.get.length);
@@ -235,5 +223,5 @@
       console.error(`✗ ${name} failed:`, String(e?.message ?? e).slice(0, 300));
     }
   }
-  showWatermarks("All quests processed");
+  console.log("All quests processed.");
 })();
